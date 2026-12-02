@@ -23,9 +23,10 @@ The account to pay is always the **latest** instruction in the email, not an old
 ### Reliability
 - Invalid model output (bad JSON, schema failure, or an account number/amount that does not appear in the email) is retried up to 3 times.
 - HTTP 429 / rate limits, 5xx and network errors are retried with exponential backoff.
+- **Daily free limit:** if OpenRouter answers with its daily free-model limit (`429 … free-models-per-day`), the run stops at once with no retries. The email it was on, and every email after it, stays *not yet done*, not failed, so the next run (tomorrow, or after adding credits) carries on from that email.
 - Progress is saved to `progress.jsonl` after every email; a rerun skips emails already done and retries any that failed.
-- Emails that still fail go to `failed_emails.csv` with `email_id` and `reason`. None are dropped silently.
-- At the end it prints emails read / done / failed / rows written, and warns if done + failed ≠ 300.
+- Emails that still fail go to `failed_emails.csv` with `email_id` and `reason`. None are dropped silently. Emails not attempted yet are not listed there.
+- At the end it prints emails read / done / failed / not yet done / rows written, plus `STOPPED EARLY: <reason>` if the daily limit was hit. It warns if done + failed + not yet done ≠ 300.
 
 ## Setup
 ```bash
@@ -36,11 +37,15 @@ cp .env.example .env            # then fill in OPENROUTER_API_KEY and OPENROUTER
 ```
 `.env` is git-ignored. Never commit it.
 
+### Input data
+Put the email file in the project folder as **`client_emails.csv`**, next to `extract.py`. Or point to it anywhere with `--input PATH`.
+It is client scenario data, so it is git-ignored and not in this repo. Get it from the project owner and never commit it.
+
 ## Run
 ```bash
 python extract.py --limit 5     # test on the first 5 emails
 python extract.py               # all emails (resumes from progress.jsonl)
 ```
-Options: `--input`, `--output`, `--failed`, `--progress`. If `client_emails.csv` is missing but `client_emails.csv.csv` exists, the script uses that.
+Options: `--input`, `--output`, `--failed`, `--progress`.
 
 To start from scratch, delete `progress.jsonl`.

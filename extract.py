@@ -391,11 +391,8 @@ def resolve_input(path: str) -> Path:
     p = Path(path)
     if p.exists():
         return p
-    alt = Path(str(p) + ".csv")  # repo copy is named client_emails.csv.csv
-    if alt.exists():
-        print(f"Note: {p} not found, using {alt}")
-        return alt
-    sys.exit(f"Input file not found: {p}")
+    sys.exit(f"Input file not found: {p} (put client_emails.csv in the project folder, "
+             "or pass --input PATH)")
 
 
 def main() -> int:
