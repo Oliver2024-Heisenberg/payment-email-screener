@@ -1,2 +1,46 @@
 # payment-email-screener
-Extracts payment details from client emails into a payment table
+Extracts payment details from client emails into a payment table.
+
+## What it does
+`extract.py` reads `client_emails.csv` (columns: `email_id, received_at, client_id, client_name, sender_email, subject, email_body, is_forwarded_thread`) and sends each email body, one per call, to an LLM through OpenRouter (temperature 0, JSON only). Every answer is validated with Pydantic, and each payment found becomes one row of `payment_table.csv`:
+
+| field | notes |
+|---|---|
+| `email_id, received_at, client_id, client_name, sender_email, is_forwarded_thread` | copied from the input |
+| `payment_index` | 1, 2, … within an email (some emails hold more than one payment) |
+| `payee_name` | |
+| `amount` | decimal, 2 places, no symbols or commas |
+| `currency` | GBP, USD, EUR or CHF |
+| `account_number` | text, spaces removed (IBAN, US-style `3301-556-0098`, UK account number) |
+| `sort_code` | UK only, `20-45-11`, else empty |
+| `payment_date` | ISO date, empty if the email gives none (never guessed) |
+| `reference` | Ref / Invoice / Fattura / Rechnung / PO …, else empty |
+| `bank_change_requested` | true if the email says the account changed, whatever the wording |
+| `old_account_number`, `old_sort_code` | the superseded account, if stated |
+
+The account to pay is always the **latest** instruction in the email, not an older account quoted in a forwarded part.
+
+### Reliability
+- Invalid model output (bad JSON, schema failure, or an account number/amount that does not appear in the email) is retried up to 3 times.
+- HTTP 429 / rate limits, 5xx and network errors are retried with exponential backoff.
+- Progress is saved to `progress.jsonl` after every email; a rerun skips emails already done and retries any that failed.
+- Emails that still fail go to `failed_emails.csv` with `email_id` and `reason`. None are dropped silently.
+- At the end it prints emails read / done / failed / rows written, and warns if done + failed ≠ 300.
+
+## Setup
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (source .venv/bin/activate on macOS/Linux)
+pip install -r requirements.txt
+cp .env.example .env            # then fill in OPENROUTER_API_KEY and OPENROUTER_MODEL
+```
+`.env` is git-ignored. Never commit it.
+
+## Run
+```bash
+python extract.py --limit 5     # test on the first 5 emails
+python extract.py               # all emails (resumes from progress.jsonl)
+```
+Options: `--input`, `--output`, `--failed`, `--progress`. If `client_emails.csv` is missing but `client_emails.csv.csv` exists, the script uses that.
+
+To start from scratch, delete `progress.jsonl`.

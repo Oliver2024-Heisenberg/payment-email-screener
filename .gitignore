@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# payment-email-screener: secrets, progress and outputs
+.env
+.env.*
+!.env.example
+progress.jsonl
+*.progress.jsonl
+payment_table.csv
+failed_emails.csv
