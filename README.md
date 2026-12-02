@@ -13,8 +13,8 @@ Extracts payment details from client emails into a payment table.
 | `currency` | GBP, USD, EUR or CHF |
 | `account_number` | text, spaces removed (IBAN, US-style `3301-556-0098`, UK account number) |
 | `sort_code` | UK only, `20-45-11`, else empty |
-| `payment_date` | ISO date, empty if the email gives none (never guessed) |
-| `reference` | Ref / Invoice / Fattura / Rechnung / PO …, else empty |
+| `payment_date` | ISO date, empty if the email gives none (never guessed, never copied to another payment) |
+| `reference` | Ref / Invoice / Fattura / Rechnung / PO … from the body; if the body has none, an invoice/PO number from the subject or a forwarded subject; else empty. One reference given for a whole multi-payment email goes on every payment |
 | `bank_change_requested` | true if the email says the account changed, whatever the wording |
 | `old_account_number`, `old_sort_code` | the superseded account, if stated |
 
@@ -46,6 +46,12 @@ It is client scenario data, so it is git-ignored and not in this repo. Get it fr
 python extract.py --limit 5     # test on the first 5 emails
 python extract.py               # all emails (resumes from progress.jsonl)
 ```
-Options: `--input`, `--output`, `--failed`, `--progress`.
+Options: `--input`, `--output`, `--failed`, `--progress`, `--limit N`, `--redo IDS`.
+
+### Re-extracting specific emails
+```bash
+python extract.py --redo "EM-00008,EM-00021"
+```
+`--redo` re-runs only the listed email IDs, even if they are already done (for example after a prompt change), and leaves every other email alone. If a redo fails, the email keeps its previous good result. The daily-limit stop works the same way. `--redo` cannot be combined with `--limit`.
 
 To start from scratch, delete `progress.jsonl`.

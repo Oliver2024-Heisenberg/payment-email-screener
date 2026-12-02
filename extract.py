@@ -172,7 +172,7 @@ Return exactly this shape:
   "account_number": string,             // account to pay, copied exactly as text with all spaces removed (IBAN, US-style like 3301-556-0098, or UK account number)
   "sort_code": string or null,          // UK sort code only, format 20-45-11; null otherwise
   "payment_date": string or null,       // ISO date YYYY-MM-DD only if the email states one for this payment; null if none (e.g. "send when cleared"). NEVER guess or infer a date.
-  "reference": string or null,          // payment reference / invoice / PO number (Ref, Invoice, INV, Fattura, Rechnung, Facture, PO, ...). Return just the identifier, e.g. "PAY-SEP26".
+  "reference": string or null,          // payment reference / invoice / PO number (Ref, Invoice, INV, Fattura, Rechnung, Facture, PO, ...). Return just the identifier, e.g. "PAY-SEP26". See rule 7.
   "bank_change_requested": boolean,
   "old_account_number": string or null, // the old / previous / superseded account, spaces removed, if a change is mentioned
   "old_sort_code": string or null       // old UK sort code if given
@@ -180,7 +180,9 @@ Return exactly this shape:
 
 Rules:
 1. One object per payment. An email can ask for more than one payment (e.g. "Also send ..."); list each one separately, in the order they appear.
-   A reference or date stated once for the whole request applies only where the text makes that clear; never invent one.
+   If ONE reference is given for the whole email (e.g. a single "Ref ..." after several payments), put that same reference
+   on EVERY payment in the email. If different payments have their own references, keep each with its own payment.
+   Dates are different: a date applies only to the payment(s) the text clearly ties it to; never copy or guess a date.
 2. The account to pay is the LATEST instruction in the email. Emails may contain a forwarded / quoted older message
    (e.g. after "-----Original Message-----"). The top (newest) part is the current instruction. Never take an
    older account quoted in a forwarded part as the account to pay if the newer instruction gives a different one.
@@ -195,7 +197,12 @@ Rules:
    When true, fill old_account_number (and old_sort_code) if the old account is stated; otherwise null.
    When false, old_account_number and old_sort_code are null.
 5. Copy account numbers character-for-character (minus spaces). Do not correct, complete or reformat them.
-6. Use null for anything the email does not state. Do not guess."""
+6. Use null for anything the email does not state. Do not guess.
+7. Reference fallback: if the email body itself gives no reference for a payment, use an invoice or PO number that
+   appears in the email subject line (e.g. "Paper invoice 8841" -> "8841") or in the subject of a forwarded / quoted
+   message inside the body (e.g. "Subject: Fixture invoice AF-5192" -> "AF-5192"). Use only an identifier that is
+   clearly an invoice / PO / reference number. Never use a date, an amount or an account number as a reference.
+   If there is none anywhere, use null."""
 
 
 def build_user_prompt(subject: str, body: str) -> str:
@@ -402,7 +409,15 @@ def main() -> int:
     ap.add_argument("--failed", default="failed_emails.csv")
     ap.add_argument("--progress", default="progress.jsonl")
     ap.add_argument("--limit", type=int, default=None, help="only process the first N emails (for testing)")
+    ap.add_argument("--redo", default=None, metavar="IDS",
+                    help="re-extract only these email IDs (comma or space separated), even if already done; "
+                         "all other emails are left as they are")
     args = ap.parse_args()
+    redo = {x for x in re.split(r"[,\s]+", args.redo or "") if x}
+    if args.redo is not None and not redo:
+        sys.exit("--redo needs at least one email ID")
+    if redo and args.limit is not None:
+        sys.exit("--redo and --limit cannot be used together")
 
     load_dotenv()
     api_key = os.getenv("OPENROUTER_API_KEY")
@@ -420,18 +435,26 @@ def main() -> int:
     if args.limit is not None:
         emails = emails.head(args.limit)
     scope = len(emails)
+    unknown = sorted(redo - set(emails["email_id"]))
+    if unknown:
+        sys.exit(f"--redo: email IDs not in the input: {unknown}")
 
     progress_path = Path(args.progress)
     state = load_progress(progress_path)
 
     print(f"Model: {model} | emails in scope: {scope} | already recorded: "
-          f"{sum(1 for e in emails['email_id'] if state.get(e, {}).get('status') == 'done')} done")
+          f"{sum(1 for e in emails['email_id'] if state.get(e, {}).get('status') == 'done')} done"
+          + (f" | redo: {len(redo)} email(s)" if redo else ""))
 
     stopped_reason = None
+    redo_kept: list[str] = []
     for n, row in enumerate(emails.itertuples(index=False), 1):
         eid = row.email_id
         prev = state.get(eid)
-        if prev and prev["status"] == "done":
+        if redo:
+            if eid not in redo:
+                continue  # --redo touches only the listed emails
+        elif prev and prev["status"] == "done":
             continue  # resume: skip finished emails; previously failed ones are retried
         print(f"[{n}/{scope}] {eid} ...", flush=True)
         try:
@@ -447,6 +470,11 @@ def main() -> int:
             break
         except Exception as e:  # never drop an email silently
             reason = str(e) or type(e).__name__
+            if redo and prev and prev["status"] == "done":
+                # A failed redo must not throw away a good earlier result.
+                print(f"    REDO FAILED, keeping previous result: {reason}")
+                redo_kept.append(eid)
+                continue
             rec = {"email_id": eid, "status": "failed", "reason": reason}
             print(f"    FAILED: {reason}")
         append_progress(progress_path, rec)
@@ -479,6 +507,8 @@ def main() -> int:
     print(f"  rows written:  {len(out_rows)}  -> {args.output}")
     if failed:
         print(f"  failures listed in {args.failed}")
+    if redo_kept:
+        print(f"  redo failed (previous result kept): {', '.join(redo_kept)}")
     if stopped_reason:
         print(f"  STOPPED EARLY: {stopped_reason}")
     if done + failed + pending != EXPECTED_EMAILS:
