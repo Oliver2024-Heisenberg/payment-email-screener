@@ -125,6 +125,8 @@ class Payment(BaseModel):
             raise ValueError(f"currency must be one of {sorted(ALLOWED_CURRENCIES)}, got {v!r}")
         return v
 
+    # The model copies account numbers and sort codes as written (spaces included);
+    # spaces are removed / sort codes normalised here, before grounding_errors() runs.
     @field_validator("account_number", "old_account_number", mode="before")
     @classmethod
     def _acct(cls, v):
@@ -169,13 +171,13 @@ Return exactly this shape:
   "payee_name": string,                 // who receives the money
   "amount": string,                     // plain decimal with 2 places, no currency symbols, no thousands separators, e.g. "184250.00"
   "currency": string,                   // 3-letter ISO code: GBP, USD, EUR or CHF
-  "account_number": string,             // account to pay, copied exactly as text with all spaces removed (IBAN, US-style like 3301-556-0098, or UK account number)
-  "sort_code": string or null,          // UK sort code only, format 20-45-11; null otherwise
+  "account_number": string,             // account to pay, copied EXACTLY as written in the email, spaces included (IBAN, US-style like 3301-556-0098, or UK account number)
+  "sort_code": string or null,          // UK sort code only, copied exactly as written (e.g. "20-45-11" or "20 45 11"); null otherwise
   "payment_date": string or null,       // ISO date YYYY-MM-DD only if the email states one for this payment; null if none (e.g. "send when cleared"). NEVER guess or infer a date.
   "reference": string or null,          // payment reference / invoice / PO number (Ref, Invoice, INV, Fattura, Rechnung, Facture, PO, ...). Return just the identifier, e.g. "PAY-SEP26". See rule 7.
   "bank_change_requested": boolean,
-  "old_account_number": string or null, // the old / previous / superseded account, spaces removed, if a change is mentioned
-  "old_sort_code": string or null       // old UK sort code if given
+  "old_account_number": string or null, // the old / previous / superseded account, copied exactly as written, if a change is mentioned
+  "old_sort_code": string or null       // old UK sort code if given, copied exactly as written
 } ]}
 
 Rules:
@@ -186,7 +188,7 @@ Rules:
 2. The account to pay is the LATEST instruction in the email. Emails may contain a forwarded / quoted older message
    (e.g. after "-----Original Message-----"). The top (newest) part is the current instruction. Never take an
    older account quoted in a forwarded part as the account to pay if the newer instruction gives a different one.
-3. UK accounts written like "7731 2208 sort 20-45-11" -> account_number "77312208", sort_code "20-45-11".
+3. UK accounts written like "7731 2208 sort 20-45-11" -> account_number "7731 2208", sort_code "20-45-11".
 4. bank_change_requested is about MEANING, not exact wording. Set it to true whenever ANY part of the email
    (forwarded or not) says the payee's bank account has changed or that a previously used/saved account must not be used,
    whatever the wording or language: e.g. "new account", "use X instead of Y", "has closed", "no longer active",
@@ -196,7 +198,8 @@ Rules:
    Set it to false when the email confirms the account is unchanged (e.g. "our account remains ...") or says nothing about a change.
    When true, fill old_account_number (and old_sort_code) if the old account is stated; otherwise null.
    When false, old_account_number and old_sort_code are null.
-5. Copy account numbers character-for-character (minus spaces). Do not correct, complete or reformat them.
+5. Copy account numbers and sort codes character-for-character, keeping the spaces exactly as they appear in the email
+   (e.g. "FR76 3000 6000 0112 3456 7890 189"). Do not remove spaces, correct, complete or reformat them; that is done afterwards.
 6. Use null for anything the email does not state. Do not guess.
 7. Reference fallback: if the email body itself gives no reference for a payment, use an invoice or PO number that
    appears in the email subject line (e.g. "Paper invoice 8841" -> "8841") or in the subject of a forwarded / quoted

@@ -21,6 +21,7 @@ Extracts payment details from client emails into a payment table.
 The account to pay is always the **latest** instruction in the email, not an older account quoted in a forwarded part.
 
 ### Reliability
+- The model copies account numbers and sort codes exactly as written in the email, spaces included. Python then removes the spaces and normalises sort codes to `20-45-11`, before the check that the account appears in the email. The model is not asked to strip spaces itself, because doing that caused it to drop digits.
 - Invalid model output (bad JSON, schema failure, or an account number/amount that does not appear in the email) is retried up to 3 times.
 - HTTP 429 / rate limits, 5xx and network errors are retried with exponential backoff.
 - **Daily free limit:** if OpenRouter answers with its daily free-model limit (`429 … free-models-per-day`), the run stops at once with no retries. The email it was on, and every email after it, stays *not yet done*, not failed, so the next run (tomorrow, or after adding credits) carries on from that email.
