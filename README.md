@@ -56,3 +56,11 @@ python extract.py --redo "EM-00008,EM-00021"
 `--redo` re-runs only the listed email IDs, even if they are already done (for example after a prompt change), and leaves every other email alone. If a redo fails, the email keeps its previous good result. The daily-limit stop works the same way. `--redo` cannot be combined with `--limit`.
 
 To start from scratch, delete `progress.jsonl`.
+
+## Results
+The full run over `client_emails.csv` is in [`payment_table.csv`](payment_table.csv):
+
+- **300 / 300** emails done, **0** failed, **302** payment rows (some emails hold more than one payment).
+- **17** payments flagged with `bank_change_requested = true`, one per email.
+- The run was done in daily batches, because OpenRouter's free-model daily limit stopped it each day. Each new run resumed from `progress.jsonl`.
+- **The safety check worked:** for EM-00262 the model dropped a digit from the IBAN when it removed the spaces itself (`FR7630006000011234567890189` came back as `FR763000600011234567890189`). The account-number check rejected it on all 3 attempts, so the email was marked failed instead of writing a wrong account. The model now copies account numbers exactly as written and Python strips the spaces. After that change EM-00262 extracted correctly.
