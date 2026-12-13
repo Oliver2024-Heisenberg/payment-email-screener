@@ -60,6 +60,10 @@ NOTE_BANK_CHANGE = "Bank details changed; confirm by calling the client on a num
 NOTE_DOMAIN = "Sender domain differs from client's usual domain"
 NOTE_SHARED_REF = "Reference may be shared between payments"
 NOTE_QUOTED_REF = "Reference taken from the quoted earlier email"
+# Information only: written to review_note, but on its own does not set needs_review.
+INFO_NOTES = {NOTE_QUOTED_REF}
+REVIEW_NOTE_JOINER = " | "
+ALL_NOTES = [NOTE_NO_DATE, NOTE_BANK_CHANGE, NOTE_DOMAIN, NOTE_SHARED_REF, NOTE_QUOTED_REF]
 
 
 # --------------------------------------------------------------------------
@@ -432,6 +436,7 @@ def review_notes(rows: list[dict], emails: pd.DataFrame) -> list[list[str]]:
     client's usual sender domain is judged from all of its emails."""
     usual = _usual_domains(emails)
     bodies = dict(zip(emails["email_id"], emails["email_body"]))
+    subjects = dict(zip(emails["email_id"], emails["subject"]))
     refs_per_email: dict[str, list[str]] = {}
     for r in rows:
         refs_per_email.setdefault(r["email_id"], []).append(r.get("reference") or "")
@@ -452,6 +457,7 @@ def review_notes(rows: list[dict], emails: pd.DataFrame) -> list[list[str]]:
             notes.append(NOTE_SHARED_REF)
         if ref and str(r.get("is_forwarded_thread", "")).lower() == "true":
             new, marker, quoted = bodies.get(r["email_id"], "").partition(FORWARD_MARKER)
+            new = subjects.get(r["email_id"], "") + "\n" + new  # the subject is part of the new message
             if marker and ref.lower() not in new.lower() and ref.lower() in quoted.lower():
                 notes.append(NOTE_QUOTED_REF)
         out.append(notes)
@@ -460,8 +466,8 @@ def review_notes(rows: list[dict], emails: pd.DataFrame) -> list[list[str]]:
 
 def add_review_columns(rows: list[dict], emails: pd.DataFrame) -> None:
     for r, notes in zip(rows, review_notes(rows, emails)):
-        r["needs_review"] = "true" if notes else "false"
-        r["review_note"] = "; ".join(notes)
+        r["needs_review"] = "true" if any(n not in INFO_NOTES for n in notes) else "false"
+        r["review_note"] = REVIEW_NOTE_JOINER.join(notes)
 
 
 # --------------------------------------------------------------------------
@@ -589,6 +595,9 @@ def main() -> int:
     print(f"  not yet done:  {pending}" + ("  (rerun to continue)" if pending else ""))
     print(f"  rows written:  {len(out_rows)}  -> {args.output}")
     print(f"  need review:   {sum(r['needs_review'] == 'true' for r in out_rows)} of {len(out_rows)} rows")
+    for note in ALL_NOTES:
+        hits = sum(note in r["review_note"].split(REVIEW_NOTE_JOINER) for r in out_rows)
+        print(f"    {hits:4d}  {note}" + ("  (information only)" if note in INFO_NOTES else ""))
     if failed:
         print(f"  failures listed in {args.failed}")
     if redo_kept:

@@ -17,21 +17,21 @@ Extracts payment details from client emails into a payment table.
 | `reference` | Ref / Invoice / Fattura / Rechnung / PO … from the body; if the body has none, an invoice/PO number from the subject or a forwarded subject; else empty. One reference given for a whole multi-payment email goes on every payment |
 | `bank_change_requested` | true if the email says the account changed, whatever the wording |
 | `old_account_number`, `old_sort_code` | the superseded account, if stated |
-| `needs_review` | `true` if any review rule below applies, else `false` |
-| `review_note` | the notes of every rule that applies, joined by `"; "` |
+| `needs_review` | `true` if any of review rules 1–4 below applies, else `false` |
+| `review_note` | the notes of every rule that applies (information notes included), joined by `" \| "` |
 
 The account to pay is always the **latest** instruction in the email, not an older account quoted in a forwarded part.
 
 ### Review flags
-`needs_review` / `review_note` are set by plain Python rules after extraction (no model call):
+`needs_review` / `review_note` are set by plain Python rules after extraction (no model call). Rules 1–4 set `needs_review`. Rule 5 is information only: its note goes in `review_note`, but on its own it leaves `needs_review` false.
 
-| rule | note |
-|---|---|
-| `payment_date` is empty | No value date in the email; confirm before paying |
-| `bank_change_requested` is true | Bank details changed; confirm by calling the client on a number already on file |
-| sender domain is not the most common domain in the same client's *other* emails | Sender domain differs from client's usual domain |
-| the email has more than one payment row and two or more share the same reference | Reference may be shared between payments |
-| forwarded email whose reference is not in the new message (the body above `-----Original Message-----`) but is in the quoted part below it | Reference taken from the quoted earlier email |
+| # | rule | note |
+|---|---|---|
+| 1 | `payment_date` is empty | No value date in the email; confirm before paying |
+| 2 | `bank_change_requested` is true | Bank details changed; confirm by calling the client on a number already on file |
+| 3 | sender domain is not the most common domain in the same client's *other* emails | Sender domain differs from client's usual domain |
+| 4 | the email has more than one payment row and two or more share the same reference | Reference may be shared between payments |
+| 5 | forwarded email whose reference is not in the new message (the subject line plus the body above `-----Original Message-----`) but is in the quoted part below it — *information only* | Reference taken from the quoted earlier email |
 
 ### Reliability
 - The model copies account numbers and sort codes exactly as written in the email, spaces included. Python then removes the spaces and normalises sort codes to `20-45-11`, before the check that the account appears in the email. The model is not asked to strip spaces itself, because doing that caused it to drop digits.
@@ -81,6 +81,7 @@ The full run over `client_emails.csv` is in [`payment_table.csv`](payment_table.
 
 - **300 / 300** emails done, **0** failed, **302** payment rows (some emails hold more than one payment).
 - **17** payments flagged with `bank_change_requested = true`, one per email.
-- **76** of 302 rows have `needs_review = true`. By rule: 68 reference from the quoted earlier email, 17 bank change, 4 shared reference, 3 no value date, 1 sender domain (EM-00300, `briarwood-furniture.co.uk` instead of `briarwoodfurniture.co.uk`). A row can match more than one rule.
+- **22** of 302 rows have `needs_review = true`. By rule: 17 bank change, 4 shared reference, 3 no value date, 1 sender domain (EM-00300, `briarwood-furniture.co.uk` instead of `briarwoodfurniture.co.uk`). A row can match more than one rule.
+- **22** rows also carry the information note *Reference taken from the quoted earlier email*. For 17 of them it is the only note, so they stay `needs_review = false`.
 - The run was done in daily batches, because OpenRouter's free-model daily limit stopped it each day. Each new run resumed from `progress.jsonl`.
 - **The safety check worked:** for EM-00262 the model dropped a digit from the IBAN when it removed the spaces itself (`FR7630006000011234567890189` came back as `FR763000600011234567890189`). The account-number check rejected it on all 3 attempts, so the email was marked failed instead of writing a wrong account. The model now copies account numbers exactly as written and Python strips the spaces. After that change EM-00262 extracted correctly.
