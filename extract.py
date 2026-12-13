@@ -50,7 +50,16 @@ PAYMENT_FIELDS = [
     "payment_date", "reference", "bank_change_requested",
     "old_account_number", "old_sort_code",
 ]
-OUTPUT_COLUMNS = META_COLUMNS + ["payment_index"] + PAYMENT_FIELDS
+REVIEW_COLUMNS = ["needs_review", "review_note"]
+OUTPUT_COLUMNS = META_COLUMNS + ["payment_index"] + PAYMENT_FIELDS + REVIEW_COLUMNS
+
+FORWARD_MARKER = "-----Original Message-----"
+
+NOTE_NO_DATE = "No value date in the email; confirm before paying"
+NOTE_BANK_CHANGE = "Bank details changed; confirm by calling the client on a number already on file"
+NOTE_DOMAIN = "Sender domain differs from client's usual domain"
+NOTE_SHARED_REF = "Reference may be shared between payments"
+NOTE_QUOTED_REF = "Reference taken from the quoted earlier email"
 
 
 # --------------------------------------------------------------------------
@@ -394,6 +403,68 @@ def append_progress(path: Path, rec: dict) -> None:
 
 
 # --------------------------------------------------------------------------
+# Review flags (rule-based, no model call)
+# --------------------------------------------------------------------------
+
+def _domain(email: str) -> str:
+    return email.rpartition("@")[2].strip().lower()
+
+
+def _usual_domains(emails: pd.DataFrame) -> dict[str, set[str]]:
+    """email_id -> the most common sender domain(s) in the same client's OTHER emails."""
+    by_client: dict[str, list[tuple[str, str]]] = {}
+    for row in emails.itertuples(index=False):
+        by_client.setdefault(row.client_id, []).append((row.email_id, _domain(row.sender_email)))
+    usual: dict[str, set[str]] = {}
+    for items in by_client.values():
+        for eid, _ in items:
+            counts: dict[str, int] = {}
+            for other_id, d in items:
+                if other_id != eid:
+                    counts[d] = counts.get(d, 0) + 1
+            top = max(counts.values(), default=0)
+            usual[eid] = {d for d, c in counts.items() if c == top}  # empty if no other emails
+    return usual
+
+
+def review_notes(rows: list[dict], emails: pd.DataFrame) -> list[list[str]]:
+    """Review notes for each payment row. `emails` must be the full input, so the
+    client's usual sender domain is judged from all of its emails."""
+    usual = _usual_domains(emails)
+    bodies = dict(zip(emails["email_id"], emails["email_body"]))
+    refs_per_email: dict[str, list[str]] = {}
+    for r in rows:
+        refs_per_email.setdefault(r["email_id"], []).append(r.get("reference") or "")
+
+    out = []
+    for r in rows:
+        notes = []
+        if not r.get("payment_date"):
+            notes.append(NOTE_NO_DATE)
+        if r.get("bank_change_requested") in (True, "True", "true"):
+            notes.append(NOTE_BANK_CHANGE)
+        dom_ok = usual.get(r["email_id"])
+        if dom_ok and _domain(r["sender_email"]) not in dom_ok:
+            notes.append(NOTE_DOMAIN)
+        ref = r.get("reference") or ""
+        refs = refs_per_email[r["email_id"]]
+        if ref and len(refs) > 1 and refs.count(ref) > 1:
+            notes.append(NOTE_SHARED_REF)
+        if ref and str(r.get("is_forwarded_thread", "")).lower() == "true":
+            new, marker, quoted = bodies.get(r["email_id"], "").partition(FORWARD_MARKER)
+            if marker and ref.lower() not in new.lower() and ref.lower() in quoted.lower():
+                notes.append(NOTE_QUOTED_REF)
+        out.append(notes)
+    return out
+
+
+def add_review_columns(rows: list[dict], emails: pd.DataFrame) -> None:
+    for r, notes in zip(rows, review_notes(rows, emails)):
+        r["needs_review"] = "true" if notes else "false"
+        r["review_note"] = "; ".join(notes)
+
+
+# --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
@@ -415,25 +486,30 @@ def main() -> int:
     ap.add_argument("--redo", default=None, metavar="IDS",
                     help="re-extract only these email IDs (comma or space separated), even if already done; "
                          "all other emails are left as they are")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="no model calls: rebuild the output files (with review flags) from progress.jsonl")
     args = ap.parse_args()
     redo = {x for x in re.split(r"[,\s]+", args.redo or "") if x}
     if args.redo is not None and not redo:
         sys.exit("--redo needs at least one email ID")
     if redo and args.limit is not None:
         sys.exit("--redo and --limit cannot be used together")
+    if args.rebuild and redo:
+        sys.exit("--rebuild and --redo cannot be used together")
 
-    load_dotenv()
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    model = os.getenv("OPENROUTER_MODEL")
-    if not api_key or not model:
-        sys.exit("OPENROUTER_API_KEY and OPENROUTER_MODEL must be set in .env (see .env.example)")
-
-    client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key, timeout=120, max_retries=0)
+    if not args.rebuild:
+        load_dotenv()
+        api_key = os.getenv("OPENROUTER_API_KEY")
+        model = os.getenv("OPENROUTER_MODEL")
+        if not api_key or not model:
+            sys.exit("OPENROUTER_API_KEY and OPENROUTER_MODEL must be set in .env (see .env.example)")
+        client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key, timeout=120, max_retries=0)
 
     emails = pd.read_csv(resolve_input(args.input), dtype=str, keep_default_na=False)
     missing = [c for c in META_COLUMNS + ["subject", "email_body"] if c not in emails.columns]
     if missing:
         sys.exit(f"Input is missing columns: {missing}")
+    all_emails = emails
     emails_read = len(emails)
     if args.limit is not None:
         emails = emails.head(args.limit)
@@ -445,7 +521,8 @@ def main() -> int:
     progress_path = Path(args.progress)
     state = load_progress(progress_path)
 
-    print(f"Model: {model} | emails in scope: {scope} | already recorded: "
+    print(("Rebuild from progress, no model calls" if args.rebuild else f"Model: {model}")
+          + f" | emails in scope: {scope} | already recorded: "
           f"{sum(1 for e in emails['email_id'] if state.get(e, {}).get('status') == 'done')} done"
           + (f" | redo: {len(redo)} email(s)" if redo else ""))
 
@@ -454,6 +531,8 @@ def main() -> int:
     for n, row in enumerate(emails.itertuples(index=False), 1):
         eid = row.email_id
         prev = state.get(eid)
+        if args.rebuild:
+            break
         if redo:
             if eid not in redo:
                 continue  # --redo touches only the listed emails
@@ -496,6 +575,7 @@ def main() -> int:
         else:
             failed_rows.append({"email_id": row.email_id, "reason": rec.get("reason", "unknown")})
 
+    add_review_columns(out_rows, all_emails)
     pd.DataFrame(out_rows, columns=OUTPUT_COLUMNS).to_csv(args.output, index=False)
     pd.DataFrame(failed_rows, columns=["email_id", "reason"]).to_csv(args.failed, index=False)
 
@@ -508,6 +588,7 @@ def main() -> int:
     print(f"  emails failed: {failed}")
     print(f"  not yet done:  {pending}" + ("  (rerun to continue)" if pending else ""))
     print(f"  rows written:  {len(out_rows)}  -> {args.output}")
+    print(f"  need review:   {sum(r['needs_review'] == 'true' for r in out_rows)} of {len(out_rows)} rows")
     if failed:
         print(f"  failures listed in {args.failed}")
     if redo_kept:

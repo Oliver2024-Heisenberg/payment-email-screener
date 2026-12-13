@@ -17,8 +17,21 @@ Extracts payment details from client emails into a payment table.
 | `reference` | Ref / Invoice / Fattura / Rechnung / PO … from the body; if the body has none, an invoice/PO number from the subject or a forwarded subject; else empty. One reference given for a whole multi-payment email goes on every payment |
 | `bank_change_requested` | true if the email says the account changed, whatever the wording |
 | `old_account_number`, `old_sort_code` | the superseded account, if stated |
+| `needs_review` | `true` if any review rule below applies, else `false` |
+| `review_note` | the notes of every rule that applies, joined by `"; "` |
 
 The account to pay is always the **latest** instruction in the email, not an older account quoted in a forwarded part.
+
+### Review flags
+`needs_review` / `review_note` are set by plain Python rules after extraction (no model call):
+
+| rule | note |
+|---|---|
+| `payment_date` is empty | No value date in the email; confirm before paying |
+| `bank_change_requested` is true | Bank details changed; confirm by calling the client on a number already on file |
+| sender domain is not the most common domain in the same client's *other* emails | Sender domain differs from client's usual domain |
+| the email has more than one payment row and two or more share the same reference | Reference may be shared between payments |
+| forwarded email whose reference is not in the new message (the body above `-----Original Message-----`) but is in the quoted part below it | Reference taken from the quoted earlier email |
 
 ### Reliability
 - The model copies account numbers and sort codes exactly as written in the email, spaces included. Python then removes the spaces and normalises sort codes to `20-45-11`, before the check that the account appears in the email. The model is not asked to strip spaces itself, because doing that caused it to drop digits.
@@ -47,7 +60,13 @@ It is client scenario data, so it is git-ignored and not in this repo. Get it fr
 python extract.py --limit 5     # test on the first 5 emails
 python extract.py               # all emails (resumes from progress.jsonl)
 ```
-Options: `--input`, `--output`, `--failed`, `--progress`, `--limit N`, `--redo IDS`.
+Options: `--input`, `--output`, `--failed`, `--progress`, `--limit N`, `--redo IDS`, `--rebuild`.
+
+### Rebuilding the table without the model
+```bash
+python extract.py --rebuild
+```
+Rewrites `payment_table.csv` and `failed_emails.csv` from `progress.jsonl` with the review flags, without calling the model and without needing `.env`.
 
 ### Re-extracting specific emails
 ```bash
@@ -62,5 +81,6 @@ The full run over `client_emails.csv` is in [`payment_table.csv`](payment_table.
 
 - **300 / 300** emails done, **0** failed, **302** payment rows (some emails hold more than one payment).
 - **17** payments flagged with `bank_change_requested = true`, one per email.
+- **76** of 302 rows have `needs_review = true`. By rule: 68 reference from the quoted earlier email, 17 bank change, 4 shared reference, 3 no value date, 1 sender domain (EM-00300, `briarwood-furniture.co.uk` instead of `briarwoodfurniture.co.uk`). A row can match more than one rule.
 - The run was done in daily batches, because OpenRouter's free-model daily limit stopped it each day. Each new run resumed from `progress.jsonl`.
 - **The safety check worked:** for EM-00262 the model dropped a digit from the IBAN when it removed the spaces itself (`FR7630006000011234567890189` came back as `FR763000600011234567890189`). The account-number check rejected it on all 3 attempts, so the email was marked failed instead of writing a wrong account. The model now copies account numbers exactly as written and Python strips the spaces. After that change EM-00262 extracted correctly.
